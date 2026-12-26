@@ -630,6 +630,7 @@ func (a *allocation) bindAsync(p *peer) {
 }
 
 func (a *allocation) readLoop() {
+	var m stun.Message
 	buf := make([]byte, 65536)
 	for {
 		n, _, err := a.sock.ReadFrom(buf)
@@ -643,11 +644,11 @@ func (a *allocation) readLoop() {
 		pkt := buf[:n]
 		switch {
 		case stun.IsMessage(pkt):
-			m := &stun.Message{Raw: pkt}
+			m.Raw = pkt
 			if err := m.Decode(); err != nil {
 				continue
 			}
-			a.handleMessage(m)
+			a.handleMessage(&m)
 		case isChannelData(pkt):
 			a.handleChannel(pkt)
 		}
