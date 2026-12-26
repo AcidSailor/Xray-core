@@ -2,6 +2,7 @@ package turn
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"strconv"
 	"sync"
@@ -630,7 +631,7 @@ func (a *allocation) bindAsync(p *peer) {
 }
 
 func (a *allocation) readLoop() {
-	var m stun.Message
+	var indication stun.Message
 	buf := make([]byte, 65536)
 	for {
 		n, _, err := a.sock.ReadFrom(buf)
@@ -642,40 +643,44 @@ func (a *allocation) readLoop() {
 			continue
 		}
 		pkt := buf[:n]
-		switch {
-		case stun.IsMessage(pkt):
-			m.Raw = pkt
-			if err := m.Decode(); err != nil {
-				continue
+		if !stun.IsMessage(pkt) {
+			if isChannelData(pkt) {
+				a.handleChannel(pkt)
 			}
-			a.handleMessage(&m)
-		case isChannelData(pkt):
-			a.handleChannel(pkt)
+			continue
+		}
+
+		var typ stun.MessageType
+		typ.ReadValue(binary.BigEndian.Uint16(pkt))
+		switch {
+		case typ == stun.NewType(stun.MethodData, stun.ClassIndication):
+			indication.Raw = pkt
+			if indication.Decode() == nil {
+				a.handleData(&indication)
+			}
+		case typ.Class == stun.ClassSuccessResponse || typ.Class == stun.ClassErrorResponse:
+			a.handleResponse(pkt)
 		}
 	}
 }
 
-func (a *allocation) handleMessage(m *stun.Message) {
-	switch m.Type.Class {
-	case stun.ClassSuccessResponse, stun.ClassErrorResponse:
-		a.txMu.Lock()
-		ch := a.txs[m.TransactionID]
-		a.txMu.Unlock()
-		if ch != nil {
-			// Transaction responses outlive the read buffer; indications are consumed inline.
-			owned := new(stun.Message)
-			if err := m.CloneTo(owned); err != nil {
-				return
-			}
-			select {
-			case ch <- owned:
-			default:
-			}
-		}
-	case stun.ClassIndication:
-		if m.Type.Method == stun.MethodData {
-			a.handleData(m)
-		}
+func (a *allocation) handleResponse(pkt []byte) {
+	// IsMessage checked the STUN header. The transaction ID follows the cookie.
+	id := [stun.TransactionIDSize]byte(pkt[8:])
+	a.txMu.Lock()
+	ch := a.txs[id]
+	a.txMu.Unlock()
+	if ch == nil {
+		return
+	}
+	// Decode copies the packet so the response survives the next read.
+	m := new(stun.Message)
+	if err := stun.Decode(pkt, m); err != nil {
+		return
+	}
+	select {
+	case ch <- m:
+	default:
 	}
 }
 
