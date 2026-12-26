@@ -77,13 +77,6 @@ func (l *udpListener) Close() error {
 	return l.closeErr
 }
 
-func (l *udpListener) writeTo(payload []byte, dest net.Destination) (int, error) {
-	return l.conn.WriteTo(payload, &net.UDPAddr{
-		IP:   dest.Address.IP(),
-		Port: int(dest.Port),
-	})
-}
-
 func (l *udpListener) readLoop() {
 	defer close(l.cache)
 
@@ -195,11 +188,14 @@ func (l *udpListener) handlePacket(packet *udp.Packet) {
 			listener: l,
 			source:   packet.Source,
 			remote:   packet.Source.RawNetAddr(),
-			local:    l.localAddr(packet.Source),
-			reader:   reader,
-			writer:   writer,
-			ctx:      ctx,
-			cancel:   cancel,
+			replyAddr: net.UDPAddr{
+				IP: packet.Source.Address.IP(), Port: int(packet.Source.Port),
+			},
+			local:  l.localAddr(packet.Source),
+			reader: reader,
+			writer: writer,
+			ctx:    ctx,
+			cancel: cancel,
 		}
 		l.activeConn[packet.Source] = conn
 	}
@@ -256,6 +252,7 @@ type udpSessionConn struct {
 	listener     *udpListener
 	source       net.Destination
 	remote       net.Addr
+	replyAddr    net.UDPAddr // kept private so RemoteAddr mutations cannot redirect replies
 	local        net.Addr
 	reader       *pipe.Reader
 	writer       *pipe.Writer
@@ -320,7 +317,7 @@ func (c *udpSessionConn) recordRead(size int32) {
 
 func (c *udpSessionConn) Write(b []byte) (int, error) {
 	// Protocol sessions may outlive the receive queue and reply through the shared socket.
-	n, err := c.listener.writeTo(b, c.source)
+	n, err := c.listener.conn.WriteTo(b, &c.replyAddr)
 	if counter := c.listener.worker.handler.DownlinkCounter; counter != nil {
 		counter.Add(int64(n))
 	}
