@@ -643,7 +643,7 @@ func (a *allocation) readLoop() {
 		pkt := buf[:n]
 		switch {
 		case stun.IsMessage(pkt):
-			m := &stun.Message{Raw: append([]byte(nil), pkt...)}
+			m := &stun.Message{Raw: pkt}
 			if err := m.Decode(); err != nil {
 				continue
 			}
@@ -661,8 +661,13 @@ func (a *allocation) handleMessage(m *stun.Message) {
 		ch := a.txs[m.TransactionID]
 		a.txMu.Unlock()
 		if ch != nil {
+			// Transaction responses outlive the read buffer; indications are consumed inline.
+			owned := new(stun.Message)
+			if err := m.CloneTo(owned); err != nil {
+				return
+			}
 			select {
-			case ch <- m:
+			case ch <- owned:
 			default:
 			}
 		}
